@@ -1,18 +1,9 @@
 import 'dotenv/config';
 import { Router } from 'express';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import axios from 'axios';
 import Conversation from '../models/Conversation.js';
 
 const router = Router();
-
-function getGenAI() {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  return new GoogleGenerativeAI(key);
-}
-
-function getModelName() {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
-}
 
 // ── Tone → System Instruction Map ────────────────────────
 const TONE_PROMPTS = {
@@ -24,52 +15,16 @@ const TONE_PROMPTS = {
     'You are a concise AI assistant. Respond in as few words as possible while still being accurate and helpful. Avoid any unnecessary explanation.',
 };
 
-const SUGGESTION_PROMPT = `
-At the end of every response, on a new line, add exactly 3 short follow-up questions the user might ask next, in this format:
-SUGGESTIONS: question1 | question2 | question3`;
+// ── Build Gemini history format ───────────────────────────
+// Gemini REST API expects: [{ role: 'user'|'model', parts: [{ text }] }]
+// History must start with a user turn
+function buildGeminiHistory(messages) {
+  const formatted = messages.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
 
-function buildSystemPrompt(tone = 'professional') {
-  const base = TONE_PROMPTS[tone] || TONE_PROMPTS.professional;
-  return `${base}\n${SUGGESTION_PROMPT}`;
-}
-
-// ── Parse suggestions from AI response (GetHired feature) ──
-function parseAIResponse(text = '') {
-  const suggestionsMatch = text.match(/SUGGESTIONS:\s*(.+)$/im);
-  let reply = text;
-  let suggestions = [];
-
-  if (suggestionsMatch) {
-    reply = text.replace(/SUGGESTIONS:\s*.+$/im, '').trim();
-    suggestions = suggestionsMatch[1]
-      .split('|')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .slice(0, 3);
-  }
-
-  if (!suggestions.length) {
-    suggestions = [
-      'Tell me more about this',
-      'Can you give an example?',
-      'Summarize key takeaways',
-    ];
-  }
-
-  return { reply, suggestions };
-}
-
-// ── Build Gemini chat history from stored messages ────────
-// Gemini requires turns to alternate user/model and start with user turn
-function buildGeminiHistory(messages = []) {
-  const formatted = messages
-    .filter((m) => m && m.content && m.content.trim())
-    .map((m) => ({
-      role: m.role === 'assistant' || m.role === 'bot' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    }));
-
-  // Discard any leading model turns so history always starts with user
+  // Strip leading model turns — Gemini requires history to start with user
   while (formatted.length && formatted[0].role === 'model') {
     formatted.shift();
   }
@@ -77,83 +32,65 @@ function buildGeminiHistory(messages = []) {
   return formatted;
 }
 
-// ── Fallback response helper when AI fails or hits quota ──
-function getFallbackResponse(message, error) {
-  const errStr = error?.message || '';
-  if (errStr.includes('quota') || errStr.includes('Quota') || errStr.includes('429')) {
-    return {
-      reply: 'The AI service has reached its usage limit for now. Please wait a moment before trying again.',
-      suggestions: [
-        'How does this work?',
-        'Can you summarize the chat?',
-        'Try again',
-      ],
-      usedAI: false,
-    };
-  }
+// ── Call Gemini REST API directly (no SDK) ────────────────
+// Same approach used by GetHired project
+async function callGemini(systemPrompt, history, message) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
-  return {
-    reply: `I received your message: "${message}". The AI service is currently busy or reconnecting. Please try again shortly.`,
-    suggestions: [
-      'Tell me more',
-      'Give an example',
-      'Try again',
-    ],
-    usedAI: false,
-  };
-}
+  if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
 
-// ── Retry wrapper for Gemini stream ───────────────────────
-async function sendWithRetry(chat, message, maxRetries = 3) {
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      return await chat.sendMessageStream(message);
-    } catch (err) {
-      const isRetryable =
-        err?.status === 503 ||
-        err?.message?.includes('503') ||
-        err?.message?.includes('high demand') ||
-        err?.message?.includes('ECONNRESET');
+  const contents = [
+    ...history,
+    { role: 'user', parts: [{ text: message }] },
+  ];
 
-      if (isRetryable && attempt < maxRetries) {
-        const wait = attempt * 1500;
-        console.warn(`⚠️ Gemini busy on attempt ${attempt}, retrying in ${wait}ms…`);
-        await new Promise((r) => setTimeout(r, wait));
-      } else {
-        throw err;
-      }
+  const { data } = await axios.post(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents,
+      generationConfig: { temperature: 0.7, maxOutputTokens: 1000 },
+    },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      timeout: 30000,
     }
-  }
+  );
+
+  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error('Empty response from Gemini');
+  return text;
 }
 
-// ── GET /api/chat/welcome (GetHired feature) ───────────────
-router.get('/welcome', (_req, res) => {
-  res.json({
-    success: true,
-    reply: "Hello! I'm your AI Chat Assistant. How can I help you today?",
-    suggestions: [
-      'Explain a complex topic in simple terms',
-      'Help me write and debug code',
-      'Draft a professional email',
-    ],
-    isAI: true,
-  });
-});
+// ── Generate short title via Gemini ───────────────────────
+async function generateTitle(message) {
+  try {
+    const title = await callGemini(
+      'Generate a short, descriptive title (max 6 words) for a conversation. Return only the title, no punctuation.',
+      [],
+      message
+    );
+    return title.trim() || 'New Conversation';
+  } catch {
+    return message.slice(0, 40) || 'New Conversation';
+  }
+}
 
 // ── POST /api/chat/stream ─────────────────────────────────
+// Despite the route name we now use SSE with a single Gemini call
+// (generateContent, not streamGenerateContent) for reliability
 router.post('/stream', async (req, res) => {
   const { conversationId, message, tone = 'professional' } = req.body;
 
-  if (!message || !message.trim()) {
+  if (!message?.trim()) {
     return res.status(400).json({ error: 'Message is required.' });
   }
 
-  if (!process.env.GEMINI_API_KEY?.trim()) {
-    console.error('❌ GEMINI_API_KEY is not set in .env');
-    return res.status(500).json({ error: 'Server misconfiguration: GEMINI_API_KEY missing.' });
-  }
-
-  // Load or create conversation before streaming
+  // Load or create conversation BEFORE opening SSE
   let conversation;
   try {
     if (conversationId) {
@@ -168,101 +105,45 @@ router.post('/stream', async (req, res) => {
   }
 
   conversation.tone = tone;
-  conversation.messages.push({ role: 'user', content: message.trim() });
+  conversation.messages.push({ role: 'user', content: message });
 
   const history = buildGeminiHistory(conversation.messages.slice(0, -1));
-  const systemPrompt = buildSystemPrompt(tone);
-  const modelName = getModelName();
+  const systemPrompt = TONE_PROMPTS[tone] || TONE_PROMPTS.professional;
 
-  console.log(`📤 Sending to Gemini model: ${modelName} (history length: ${history.length})`);
-
-  // SSE Headers
+  // ── SSE Headers ───────────────────────────────────────
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
 
+  console.log(`📤 Calling Gemini model: ${process.env.GEMINI_MODEL || 'gemini-2.5-flash'}`);
+
   let fullResponse = '';
-  let inSuggestions = false;
 
   try {
-    const genAI = getGenAI();
-    const model = genAI.getGenerativeModel({
-      model: modelName,
-      systemInstruction: systemPrompt,
-    });
-    const chat = model.startChat({ history });
+    fullResponse = await callGemini(systemPrompt, history, message);
 
-    const result = await sendWithRetry(chat, message.trim());
-
-    for await (const chunk of result.stream) {
-      const delta = chunk.text();
-      if (!delta) continue;
-      fullResponse += delta;
-
-      // Filter out raw SUGGESTIONS: line from stream so UI renders cleanly
-      if (inSuggestions) {
-        // already reached suggestions section
-      } else if (delta.includes('SUGGESTIONS:')) {
-        inSuggestions = true;
-        const prefix = delta.split('SUGGESTIONS:')[0].replace(/\n+$/, '');
-        if (prefix) {
-          res.write(`data: ${JSON.stringify({ delta: prefix })}\n\n`);
-        }
-      } else {
-        res.write(`data: ${JSON.stringify({ delta })}\n\n`);
-      }
+    // Stream the response word by word for the typing effect
+    const words = fullResponse.split(' ');
+    for (const word of words) {
+      const delta = word + ' ';
+      res.write(`data: ${JSON.stringify({ delta })}\n\n`);
     }
   } catch (err) {
-    console.error('Gemini stream error:', err.message);
-
-    // Use graceful GetHired fallback if stream failed before or mid-way
-    const fallback = getFallbackResponse(message, err);
-    fullResponse = fallback.reply;
-
-    res.write(`data: ${JSON.stringify({ delta: `\n\n${fallback.reply}` })}\n\n`);
-    res.write(
-      `data: ${JSON.stringify({
-        done: true,
-        conversationId: conversation._id,
-        title: conversation.title || 'New Conversation',
-        suggestions: fallback.suggestions,
-        cleanReply: fallback.reply,
-        isAI: false,
-      })}\n\n`
-    );
-
-    try {
-      conversation.messages.push({ role: 'assistant', content: fallback.reply });
-      await conversation.save();
-    } catch (saveErr) {
-      console.error('Fallback save error:', saveErr.message);
-    }
-
+    const apiError = err.response?.data?.error?.message || err.message;
+    console.error('Gemini error:', apiError);
+    res.write(`data: ${JSON.stringify({ error: apiError })}\n\n`);
     res.end();
     return;
   }
 
-  // ── Parse Clean Reply & Suggestions ──────────────────────
-  const { reply: cleanReply, suggestions } = parseAIResponse(fullResponse);
-
-  // ── Persist to MongoDB ───────────────────────────────────
+  // ── Persist to MongoDB ────────────────────────────────
   try {
-    conversation.messages.push({ role: 'assistant', content: cleanReply });
+    conversation.messages.push({ role: 'assistant', content: fullResponse });
 
-    // Auto-title on first user message
+    // Auto-title on first message
     if (conversation.messages.filter((m) => m.role === 'user').length === 1) {
-      try {
-        const genAI = getGenAI();
-        const titleModel = genAI.getGenerativeModel({ model: modelName });
-        const titleResult = await titleModel.generateContent(
-          `Generate a short, descriptive title (max 6 words) for a conversation starting with this user message. Return only the title text, no quotes or punctuation:\n\n${message}`
-        );
-        conversation.title = titleResult.response.text().trim().replace(/["']/g, '') || 'New Conversation';
-      } catch (titleErr) {
-        console.warn('Title generation failed, using fallback:', titleErr.message);
-        conversation.title = message.slice(0, 40).trim() || 'New Conversation';
-      }
+      conversation.title = await generateTitle(message);
     }
 
     await conversation.save();
@@ -273,9 +154,6 @@ router.post('/stream', async (req, res) => {
         done: true,
         conversationId: conversation._id,
         title: conversation.title,
-        suggestions,
-        cleanReply,
-        isAI: true,
       })}\n\n`
     );
   } catch (err) {
@@ -294,10 +172,6 @@ router.post('/regenerate', async (req, res) => {
     return res.status(400).json({ error: 'conversationId is required.' });
   }
 
-  if (!process.env.GEMINI_API_KEY?.trim()) {
-    return res.status(500).json({ error: 'Server misconfiguration: GEMINI_API_KEY missing.' });
-  }
-
   let conversation;
   try {
     conversation = await Conversation.findById(conversationId);
@@ -309,8 +183,7 @@ router.post('/regenerate', async (req, res) => {
   }
 
   // Remove last assistant message to regenerate
-  const lastMsg = conversation.messages[conversation.messages.length - 1];
-  if (lastMsg?.role === 'assistant') {
+  if (conversation.messages.at(-1)?.role === 'assistant') {
     conversation.messages.pop();
   }
 
@@ -318,167 +191,45 @@ router.post('/regenerate', async (req, res) => {
     [...conversation.messages].reverse().find((m) => m.role === 'user')?.content || '';
 
   const history = buildGeminiHistory(conversation.messages.slice(0, -1));
-  const systemPrompt = buildSystemPrompt(tone);
-  const modelName = getModelName();
+  const systemPrompt = TONE_PROMPTS[tone] || TONE_PROMPTS.professional;
 
+  // SSE headers
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders();
 
   let fullResponse = '';
-  let inSuggestions = false;
 
   try {
-    const genAI = getGenAI();
-    const model = genAI.getGenerativeModel({
-      model: modelName,
-      systemInstruction: systemPrompt,
-    });
-    const chat = model.startChat({ history });
+    fullResponse = await callGemini(systemPrompt, history, lastUserMsg);
 
-    const result = await sendWithRetry(chat, lastUserMsg);
-
-    for await (const chunk of result.stream) {
-      const delta = chunk.text();
-      if (!delta) continue;
-      fullResponse += delta;
-
-      if (inSuggestions) {
-        // skip suggestions part
-      } else if (delta.includes('SUGGESTIONS:')) {
-        inSuggestions = true;
-        const prefix = delta.split('SUGGESTIONS:')[0].replace(/\n+$/, '');
-        if (prefix) {
-          res.write(`data: ${JSON.stringify({ delta: prefix })}\n\n`);
-        }
-      } else {
-        res.write(`data: ${JSON.stringify({ delta })}\n\n`);
-      }
+    const words = fullResponse.split(' ');
+    for (const word of words) {
+      res.write(`data: ${JSON.stringify({ delta: word + ' ' })}\n\n`);
     }
   } catch (err) {
-    console.error('Regenerate stream error:', err.message);
-    const fallback = getFallbackResponse(lastUserMsg, err);
-    fullResponse = fallback.reply;
-
-    res.write(`data: ${JSON.stringify({ delta: `\n\n${fallback.reply}` })}\n\n`);
-    res.write(
-      `data: ${JSON.stringify({
-        done: true,
-        conversationId: conversation._id,
-        suggestions: fallback.suggestions,
-        cleanReply: fallback.reply,
-        isAI: false,
-      })}\n\n`
-    );
-
-    try {
-      conversation.messages.push({ role: 'assistant', content: fallback.reply });
-      await conversation.save();
-    } catch (saveErr) {
-      console.error('Regenerate fallback save error:', saveErr.message);
-    }
-
+    const apiError = err.response?.data?.error?.message || err.message;
+    console.error('Regenerate error:', apiError);
+    res.write(`data: ${JSON.stringify({ error: apiError })}\n\n`);
     res.end();
     return;
   }
 
-  const { reply: cleanReply, suggestions } = parseAIResponse(fullResponse);
-
   try {
-    conversation.messages.push({ role: 'assistant', content: cleanReply });
+    conversation.messages.push({ role: 'assistant', content: fullResponse });
     await conversation.save();
-    console.log('✅ Regenerated conversation saved:', conversation._id);
+    console.log('✅ Regenerated & saved:', conversation._id);
 
     res.write(
-      `data: ${JSON.stringify({
-        done: true,
-        conversationId: conversation._id,
-        suggestions,
-        cleanReply,
-        isAI: true,
-      })}\n\n`
+      `data: ${JSON.stringify({ done: true, conversationId: conversation._id })}\n\n`
     );
   } catch (err) {
     console.error('❌ Save error:', err);
-    res.write(`data: ${JSON.stringify({ error: 'Failed to save regenerated response.' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ error: 'Failed to save.' })}\n\n`);
   }
 
   res.end();
-});
-
-// ── POST /api/chat/message (Non-streaming GetHired compatible endpoint) ──
-router.post('/message', async (req, res) => {
-  try {
-    const { message, conversationId, tone = 'professional', history = [] } = req.body;
-    if (!message || !message.trim()) {
-      return res.status(400).json({ success: false, error: 'Message required' });
-    }
-
-    const genAI = getGenAI();
-    const modelName = getModelName();
-    const systemPrompt = buildSystemPrompt(tone);
-
-    let geminiHistory = [];
-    let conversation;
-
-    if (conversationId) {
-      conversation = await Conversation.findById(conversationId);
-      if (conversation) {
-        geminiHistory = buildGeminiHistory(conversation.messages);
-      }
-    } else if (Array.isArray(history) && history.length > 0) {
-      geminiHistory = buildGeminiHistory(history);
-    }
-
-    if (!conversation) {
-      conversation = new Conversation({ tone });
-    }
-
-    conversation.tone = tone;
-    conversation.messages.push({ role: 'user', content: message.trim() });
-
-    let rawText = '';
-    let isAI = true;
-
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        systemInstruction: systemPrompt,
-      });
-      const chat = model.startChat({ history: geminiHistory });
-      const result = await chat.sendMessage(message.trim());
-      rawText = result.response.text();
-    } catch (err) {
-      console.error('Chat message API error:', err.message);
-      const fallback = getFallbackResponse(message, err);
-      rawText = fallback.reply;
-      isAI = false;
-    }
-
-    const { reply, suggestions } = parseAIResponse(rawText);
-
-    conversation.messages.push({ role: 'assistant', content: reply });
-    if (conversation.messages.filter((m) => m.role === 'user').length === 1) {
-      conversation.title = message.slice(0, 40).trim() || 'New Conversation';
-    }
-    await conversation.save();
-
-    res.json({
-      success: true,
-      reply,
-      suggestions,
-      isAI,
-      conversationId: conversation._id,
-      title: conversation.title,
-    });
-  } catch (error) {
-    console.error('Chat message error:', error.message);
-    res.status(500).json({
-      success: false,
-      error: 'Something went wrong. Please try again.',
-    });
-  }
 });
 
 export default router;

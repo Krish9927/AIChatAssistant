@@ -350,7 +350,7 @@ _mongodb._tcp.cluster0.b2up1sh.mongodb.net
 
 **Cause:** DNS could not resolve the MongoDB Atlas SRV record. The `.env` had the wrong cluster hostname (`cluster0.b2up1sh.mongodb.net`) — this was the placeholder from an older Atlas cluster that no longer existed.
 
-**Fix:** Updated `MONGO_URI` in `.env` to the correct cluster hostname (`cluster0.hayu3k6.mongodb.net`).
+**Fix:** Updated `MONGO_URI` in `.env` to the correct cluster hostname.
 
 ---
 
@@ -381,7 +381,7 @@ MongoServerError: bad auth : authentication failed
 codeName: 'AtlasError'
 ```
 
-**Cause:** The `MONGO_URI` in `.env` still had the placeholder `<db_password>` instead of the real password. Later, it was set to the username itself (`kusyapk_db_user`) by mistake, which also failed.
+**Cause:** The `MONGO_URI` in `.env` still had the placeholder `<db_password>` instead of the real password. Later, it was set to the username by mistake, which also failed.
 
 **Fix:**
 1. Go to [cloud.mongodb.com](https://cloud.mongodb.com) → **Database Access**
@@ -389,7 +389,7 @@ codeName: 'AtlasError'
 3. Click **Update User**
 4. Paste the copied password into `.env`:
    ```
-   MONGO_URI=mongodb+srv://kusyapk_db_user:REAL_PASSWORD@cluster0.hayu3k6.mongodb.net/ai_chat_assistant
+   MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/ai_chat_assistant
    ```
 
 > Also add the database name (`/ai_chat_assistant`) at the end of the URI. Without it, Mongoose has no default database to write to.
