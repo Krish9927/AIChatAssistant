@@ -1,7 +1,7 @@
 {
   "name": "ai-chat-assistant-frontend",
   "version": "1.0.0",
-  "description": "Frontend for AI Chat Assistant - Quantiphi Vibe Coding",
+  "description": "Frontend for AI Chat Assistant",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,20 +9,20 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.19",
     "axios": "^1.7.2",
+    "lucide-react": "^0.395.0",
+    "postcss": "^8.4.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.1",
     "react-syntax-highlighter": "^15.5.0",
-    "lucide-react": "^0.395.0"
+    "tailwindcss": "^3.4.4",
+    "vite": "^5.2.13"
   },
   "devDependencies": {
     "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.0",
-    "autoprefixer": "^10.4.19",
-    "postcss": "^8.4.38",
-    "tailwindcss": "^3.4.4",
-    "vite": "^5.2.13"
+    "@types/react-dom": "^18.3.0"
   }
 }
