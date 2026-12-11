@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: ai-chat-assistant
+    runtime: node
+    region: oregon
+
+    # Render runs these from the repo root
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+
+    # Environment variables — set the values in Render dashboard
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5001
+      - key: GEMINI_API_KEY
+        sync: false          # set manually in Render dashboard
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: MONGO_URI
+        sync: false          # set manually in Render dashboard
+      - key: CLIENT_URL
+        sync: false          # set to your Render app URL after first deploy

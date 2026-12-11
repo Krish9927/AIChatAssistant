@@ -528,3 +528,84 @@ taskkill /PID 12345 /F
 ---
 
 *Last updated: November 2026*
+
+
+---
+
+## 10. Render Deployment Guide
+
+The app is configured as a **single Render web service** — the Express backend serves the React frontend as static files. No separate frontend hosting needed.
+
+### Architecture on Render
+
+```
+Render Web Service
+└── Express (backend)
+    ├── /api/*          → API routes (chat, conversations)
+    └── /*              → Serves frontend/dist/index.html (React app)
+```
+
+### How the Build Works
+
+Render runs from the repo root:
+
+1. `npm install` → installs root dependencies
+2. `npm run build` → runs `backend/package.json` build script which:
+   - `cd ../frontend && npm install && npm run build`
+   - Outputs built React app to `frontend/dist/`
+3. `npm start` → starts Express which serves both API and static files
+
+### Step-by-Step Deploy
+
+**1. Push to GitHub**
+```bash
+git add .
+git commit -m "Add Render deployment config"
+git push origin main
+```
+
+**2. Create a new Web Service on Render**
+- Go to [render.com](https://render.com) → New → Web Service
+- Connect your GitHub repo
+- Render auto-detects `render.yaml` — settings will be pre-filled
+
+**3. Set Environment Variables in Render Dashboard**
+Go to your service → Environment and add:
+
+| Key | Value |
+|---|---|
+| `GEMINI_API_KEY` | Your key from [aistudio.google.com](https://aistudio.google.com/app/apikey) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `MONGO_URI` | Your full Atlas connection string |
+| `CLIENT_URL` | Your Render app URL e.g. `https://ai-chat-assistant.onrender.com` |
+| `NODE_ENV` | `production` |
+| `PORT` | `5001` |
+
+**4. Deploy**
+Click **Deploy** — Render will install, build, and start the service. First deploy takes 3–5 minutes.
+
+**5. After deploy**
+- Update `CLIENT_URL` env var to your actual Render URL
+- Redeploy once so CORS picks up the new URL
+
+### MongoDB Atlas — Allow Render IPs
+
+Render uses dynamic IPs, so in Atlas → Network Access either:
+- Add `0.0.0.0/0` (allow all) — easiest for a personal project
+- Or use a static outbound IP (Render paid plan)
+
+### Local Development (unchanged)
+
+```bash
+# Terminal 1 — backend
+cd backend
+npm run dev        # runs on http://localhost:5001
+
+# Terminal 2 — frontend
+cd frontend
+npm run dev        # runs on http://localhost:5173, proxies /api to :5001
+```
+
+### Free Tier Note
+
+Render free tier spins down after 15 minutes of inactivity. The first request after spin-down takes ~30 seconds. Upgrade to a paid instance ($7/month) to keep it always on.
