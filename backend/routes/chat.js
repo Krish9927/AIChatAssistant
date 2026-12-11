@@ -36,7 +36,7 @@ function buildGeminiHistory(messages) {
 // Same approach used by GetHired project
 async function callGemini(systemPrompt, history, message) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
   if (!apiKey) throw new Error('GEMINI_API_KEY is not set');
 
