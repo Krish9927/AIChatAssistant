@@ -1,7 +1,14 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { fetchConversations, fetchConversationById, deleteConversation } from '../api/conversations.js';
+import { streamMessage, fetchWelcome } from '../api/chat.js';
 
 const ChatContext = createContext(null);
+
+const DEFAULT_SUGGESTIONS = [
+  'Explain a complex topic in simple terms',
+  'Help me write and debug code',
+  'Draft a professional email',
+];
 
 export function ChatProvider({ children }) {
   // ── Sidebar list ──────────────────────────────────────
@@ -20,6 +27,18 @@ export function ChatProvider({ children }) {
   // ── Tone Toggle ───────────────────────────────────────
   const [tone, setTone]                         = useState('professional');
 
+  // ── Suggestions (GetHired feature) ────────────────────
+  const [suggestions, setSuggestions]           = useState(DEFAULT_SUGGESTIONS);
+
+  // Load welcome suggestions on start
+  useEffect(() => {
+    fetchWelcome().then((res) => {
+      if (res?.suggestions?.length) {
+        setSuggestions(res.suggestions);
+      }
+    }).catch(() => {});
+  }, []);
+
   // ── Load sidebar list ─────────────────────────────────
   const loadConversations = useCallback(async () => {
     setLoadingSidebar(true);
@@ -36,6 +55,7 @@ export function ChatProvider({ children }) {
     setLoadingChat(true);
     setActiveId(id);
     setStreamingContent('');
+    setSuggestions([]);
     try {
       const data = await fetchConversationById(id);
       setMessages(data.messages);
@@ -51,6 +71,7 @@ export function ChatProvider({ children }) {
     setMessages([]);
     setStreamingContent('');
     setTone('professional');
+    setSuggestions(DEFAULT_SUGGESTIONS);
   }, []);
 
   // ── Append a streamed chunk ────────────────────────────
@@ -59,7 +80,7 @@ export function ChatProvider({ children }) {
   }, []);
 
   // ── Finalise stream → push completed message ──────────
-  const finaliseStream = useCallback((fullContent, newConversationId, title) => {
+  const finaliseStream = useCallback((fullContent, newConversationId, title, newSuggestions) => {
     setIsStreaming(false);
     setStreamingContent('');
     setMessages((prev) => [
@@ -67,9 +88,14 @@ export function ChatProvider({ children }) {
       { role: 'assistant', content: fullContent, timestamp: new Date().toISOString() },
     ]);
 
+    if (newSuggestions && Array.isArray(newSuggestions) && newSuggestions.length > 0) {
+      setSuggestions(newSuggestions);
+    } else {
+      setSuggestions([]);
+    }
+
     if (newConversationId) {
       setActiveId(newConversationId);
-      // Update sidebar list entry title if it exists, otherwise prepend
       setConversations((prev) => {
         const exists = prev.find((c) => c._id === newConversationId);
         if (exists) {
@@ -91,7 +117,34 @@ export function ChatProvider({ children }) {
       ...prev,
       { role: 'user', content, timestamp: new Date().toISOString() },
     ]);
+    setSuggestions([]);
   }, []);
+
+  // ── Send Message Action (Used by ChatInput and Suggestions) ─
+  const sendMessage = useCallback(async (text) => {
+    const trimmed = text?.trim();
+    if (!trimmed || isStreaming) return;
+
+    addUserMessage(trimmed);
+    setIsStreaming(true);
+
+    await streamMessage({
+      conversationId: activeId,
+      message: trimmed,
+      tone,
+      onDelta: (delta) => appendStream(delta),
+      onDone: ({ conversationId, title, fullContent, suggestions: returnedSuggestions }) => {
+        finaliseStream(fullContent, conversationId, title, returnedSuggestions);
+      },
+      onError: (err) => {
+        console.error('Stream error:', err);
+        setIsStreaming(false);
+      },
+      onFinally: () => {
+        setIsStreaming(false);
+      },
+    });
+  }, [activeId, isStreaming, tone, addUserMessage, appendStream, finaliseStream]);
 
   // ── Delete conversation ────────────────────────────────
   const removeConversation = useCallback(async (id) => {
@@ -116,6 +169,8 @@ export function ChatProvider({ children }) {
         streamingContent, isStreaming, setIsStreaming,
         appendStream, finaliseStream, addUserMessage,
         tone, setTone,
+        suggestions, setSuggestions,
+        sendMessage,
         removeConversation, updateConversationTitle,
       }}
     >

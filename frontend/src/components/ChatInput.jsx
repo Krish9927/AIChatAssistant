@@ -1,41 +1,23 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef } from 'react';
 import { useChat } from '../context/ChatContext.jsx';
-import { streamMessage } from '../api/chat.js';
 import { Send, Square } from 'lucide-react';
 
 export default function ChatInput() {
   const [input, setInput] = useState('');
-  const abortRef = useRef(null);
   const textareaRef = useRef(null);
 
-  const {
-    activeId, tone,
-    isStreaming, setIsStreaming,
-    addUserMessage, appendStream, finaliseStream,
-  } = useChat();
+  const { isStreaming, sendMessage } = useChat();
 
-  const handleSend = useCallback(async () => {
+  const handleSend = () => {
     const text = input.trim();
     if (!text || isStreaming) return;
 
     setInput('');
-    addUserMessage(text);
-    setIsStreaming(true);
-
-    await streamMessage({
-      conversationId: activeId,
-      message: text,
-      tone,
-      onDelta: (delta) => appendStream(delta),
-      onDone: ({ conversationId, title, fullContent }) => {
-        finaliseStream(fullContent, conversationId, title);
-      },
-      onError: (err) => {
-        console.error('Stream error:', err);
-        setIsStreaming(false);
-      },
-    });
-  }, [input, isStreaming, activeId, tone, addUserMessage, appendStream, finaliseStream, setIsStreaming]);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+    sendMessage(text);
+  };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {

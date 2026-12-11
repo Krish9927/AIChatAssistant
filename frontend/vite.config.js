@@ -8,7 +8,7 @@ export default defineConfig({
     proxy: {
       // Proxy all /api calls to the backend during development
       '/api': {
-        target: 'http://localhost:5000',
+        target: 'http://localhost:5001',
         changeOrigin: true,
       },
     },
