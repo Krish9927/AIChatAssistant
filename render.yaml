@@ -5,7 +5,7 @@ services:
     region: oregon
     rootDir: backend
 
-    buildCommand: npm install && cd ../frontend && npm install && npm run build
+    buildCommand: npm install && cd /opt/render/project/src/frontend && npm install && npm run build
     startCommand: node server.js
 
     envVars:
